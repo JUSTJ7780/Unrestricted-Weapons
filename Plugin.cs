@@ -21,16 +21,16 @@ using UnityEngine.UI;
 
 namespace UnrestrictedWeapons
 {
-    [BepInPlugin("com.nikkorap.justj.UnrestrictedWeapons_1.6.0", "Unrestricted Weapons", "1.6.0")]
+    [BepInPlugin("com.nikkorap.justj.UnrestrictedWeapons_1.6.0", "Unrestricted Weapons", "1.7.0")]
     public class Plugin : BaseUnityPlugin
     {
         public static Plugin Instance { get; private set; }
         internal static new ManualLogSource Logger;
         private static Harmony _harmony;
-        private static readonly AccessTools.FieldRef<WeaponSelector, TMP_Dropdown> WeaponSelectorDropdownRef =
-            AccessTools.FieldRefAccess<WeaponSelector, TMP_Dropdown>("dropdown");
-        private static readonly AccessTools.FieldRef<WeaponSelector, TextMeshProUGUI> WeaponSelectorDropdownTextRef =
-            AccessTools.FieldRefAccess<WeaponSelector, TextMeshProUGUI>("dropdownText");
+        private static readonly FieldInfo WeaponSelectorDropdownField =
+            AccessTools.Field(typeof(WeaponSelector), "dropdown");
+        private static readonly FieldInfo WeaponSelectorDropdownTextField =
+            AccessTools.Field(typeof(WeaponSelector), "dropdownText");
 
         private bool cached = false;
         public List<WeaponMount> originalMounts = new List<WeaponMount>();
@@ -167,10 +167,10 @@ namespace UnrestrictedWeapons
         {
             if (selector == null) return;
 
-            TMP_Dropdown dropdown = WeaponSelectorDropdownRef(selector);
+            TMP_Dropdown dropdown = WeaponSelectorDropdownField.GetValue(selector) as TMP_Dropdown;
             if (dropdown == null) return;
 
-            TextMeshProUGUI dropdownText = WeaponSelectorDropdownTextRef(selector);
+            TextMeshProUGUI dropdownText = WeaponSelectorDropdownTextField.GetValue(selector) as TextMeshProUGUI;
             WeaponDropdownSearchController controller = selector.GetComponent<WeaponDropdownSearchController>();
             if (controller == null)
             {
@@ -195,7 +195,7 @@ namespace UnrestrictedWeapons
             }
         }
 
-        [HarmonyPatch(typeof(WeaponSelector), "Initialize", new Type[] { typeof(HardpointSet), typeof(NuclearOption.SavedMission.SavedLoadout.SelectedMount?) })]
+        [HarmonyPatch(typeof(WeaponSelector), "Initialize", new Type[] { typeof(HardpointSet), typeof(NuclearOption.SavedMission.SavedMount) })]
         static class WeaponSelectorInitializePatch
         {
             static void Postfix(WeaponSelector __instance)
@@ -669,7 +669,7 @@ namespace UnrestrictedWeapons
 
             foreach (TMP_Dropdown.OptionData option in _dropdown.options)
             {
-                _allOptions.Add(new TMP_Dropdown.OptionData(option.text, option.image));
+                _allOptions.Add(new TMP_Dropdown.OptionData { text = option.text, image = option.image });
             }
 
             _selectedOriginalIndex = _dropdown.value;
@@ -716,7 +716,7 @@ namespace UnrestrictedWeapons
                 foreach (int originalIndex in _visibleOptionIndices)
                 {
                     TMP_Dropdown.OptionData option = _allOptions[originalIndex];
-                    _dropdown.options.Add(new TMP_Dropdown.OptionData(option.text, option.image));
+                    _dropdown.options.Add(new TMP_Dropdown.OptionData { text = option.text, image = option.image });
                 }
             }
 
@@ -735,7 +735,7 @@ namespace UnrestrictedWeapons
             _dropdown.options.Clear();
             foreach (TMP_Dropdown.OptionData option in _allOptions)
             {
-                _dropdown.options.Add(new TMP_Dropdown.OptionData(option.text, option.image));
+                _dropdown.options.Add(new TMP_Dropdown.OptionData { text = option.text, image = option.image });
             }
             _dropdown.SetValueWithoutNotify(Mathf.Clamp(_selectedOriginalIndex, 0, _allOptions.Count - 1));
             _dropdown.RefreshShownValue();
