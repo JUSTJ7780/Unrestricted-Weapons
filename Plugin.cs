@@ -366,36 +366,79 @@ namespace UnrestrictedWeapons
         private GameObject _activeDropdownRoot;
         private GameObject _searchOverlayRoot;
         private TMP_InputField _searchField;
-        private RectTransform _contentRect;
         private RectTransform _viewportRect;
-        private Vector2 _originalViewportOffsetMin;
-        private Vector2 _originalViewportOffsetMax;
-        private float _originalViewportHeight;
         private readonly List<DropdownItemEntry> _items = new List<DropdownItemEntry>();
+        // Persists across dropdown close/open so picking an item doesn't wipe the search.
         private string _searchText = string.Empty;
         private bool _focusedThisOpen;
-        private Vector2 _originalContentSizeDelta;
-        private Vector2 _originalContentAnchoredPosition;
-        private Vector2 _originalContentAnchorMin;
-        private Vector2 _originalContentAnchorMax;
-        private Vector2 _originalContentPivot;
-        private bool _hasOriginalContentLayout;
-        private float _originalDropdownHeight;
-        private Coroutine _forceTopCoroutine;
         private WeaponSelector _selector;
-        private readonly List<TMP_Dropdown.OptionData> _allOptions = new List<TMP_Dropdown.OptionData>();
-        private readonly List<int> _visibleOptionIndices = new List<int>();
-        private bool _optionsCaptured;
-        private bool _isFiltered;
-        private bool _rebuildInProgress;
-        private Coroutine _rebuildCoroutine;
-        private int _selectedOriginalIndex;
+        // Keyboard maps disabled while the search field has focus, so typing a search
+        // doesn't fire game keybinds. Restored as soon as focus leaves the field.
+        private readonly List<ControllerMap> _disabledKeyboardMaps = new List<ControllerMap>();
+        private bool _keysSuppressed;
+        // ScrollRect sensitivity captured before first change; scaled up for long lists below.
+        private float _baseScrollSensitivity = -1f;
 
         public void Configure(WeaponSelector selector, TMP_Dropdown dropdown, TextMeshProUGUI styleSource)
         {
             _selector = selector;
             _dropdown = dropdown;
             _styleSource = styleSource;
+        }
+
+        private void OnDestroy()
+        {
+            RestoreKeys();
+        }
+
+        private void SyncKeySuppression()
+        {
+            bool focused = _searchField != null && _searchField.isFocused;
+            if (focused && !_keysSuppressed)
+            {
+                SuppressKeys();
+            }
+            else if (!focused && _keysSuppressed)
+            {
+                RestoreKeys();
+            }
+        }
+
+        private void SuppressKeys()
+        {
+            var player = GameManager.playerInput;
+            if (player == null || player.controllers == null || player.controllers.maps == null)
+            {
+                return;
+            }
+
+            var maps = new List<ControllerMap>();
+            player.controllers.maps.GetAllMaps(ControllerType.Keyboard, maps);
+            _disabledKeyboardMaps.Clear();
+            foreach (ControllerMap map in maps)
+            {
+                if (map != null && map.enabled)
+                {
+                    map.enabled = false;
+                    _disabledKeyboardMaps.Add(map);
+                }
+            }
+
+            _keysSuppressed = true;
+        }
+
+        private void RestoreKeys()
+        {
+            foreach (ControllerMap map in _disabledKeyboardMaps)
+            {
+                if (map != null)
+                {
+                    map.enabled = true;
+                }
+            }
+
+            _disabledKeyboardMaps.Clear();
+            _keysSuppressed = false;
         }
 
         private void Update()
@@ -416,6 +459,8 @@ namespace UnrestrictedWeapons
                 HandleDropdownRootChanged(liveDropdown);
             }
 
+            SyncKeySuppression();
+
             if (_activeDropdownRoot == null)
             {
                 return;
@@ -425,44 +470,29 @@ namespace UnrestrictedWeapons
             {
                 BuildSearchField(_activeDropdownRoot);
                 CacheDropdownItems(_activeDropdownRoot);
+                // Always: reapplies a preserved search, and tunes scroll speed for the full list.
+                ApplyFilter();
             }
             else
             {
                 UpdateOverlayPlacement(_activeDropdownRoot);
             }
-
-            KeepFilteredResultsAtTop();
         }
 
         private void HandleDropdownRootChanged(GameObject newRoot)
         {
             _activeDropdownRoot = newRoot;
             _searchField = null;
-            _contentRect = null;
             _viewportRect = null;
-            _originalViewportHeight = 0f;
             _items.Clear();
             _focusedThisOpen = false;
-            StopForceTopRoutine();
-            _hasOriginalContentLayout = false;
-            _originalDropdownHeight = 0f;
 
             if (_searchOverlayRoot != null)
             {
                 Destroy(_searchOverlayRoot);
                 _searchOverlayRoot = null;
             }
-
-            if (_activeDropdownRoot == null)
-            {
-                if (!_rebuildInProgress)
-                {
-                    RestoreFullOptions();
-                    _searchText = string.Empty;
-                }
-                return;
-            }
-
+            // _searchText intentionally kept: reapplied on next open.
         }
 
         private void BuildSearchField(GameObject dropdownRoot)
@@ -475,32 +505,9 @@ namespace UnrestrictedWeapons
 
             RectTransform viewport = dropdownRoot.transform.Find("Viewport") as RectTransform;
             _viewportRect = viewport;
-            _contentRect = viewport != null ? viewport.Find("Content") as RectTransform : null;
-            if (_contentRect == null)
+            if (_viewportRect == null || _viewportRect.Find("Content") == null)
             {
                 return;
-            }
-
-            if (_originalDropdownHeight <= 0f)
-            {
-                _originalDropdownHeight = rootRect.rect.height;
-            }
-
-            if (_viewportRect != null && _originalViewportHeight <= 0f)
-            {
-                _originalViewportHeight = _viewportRect.rect.height;
-                _originalViewportOffsetMin = _viewportRect.offsetMin;
-                _originalViewportOffsetMax = _viewportRect.offsetMax;
-            }
-
-            if (!_hasOriginalContentLayout)
-            {
-                _originalContentSizeDelta = _contentRect.sizeDelta;
-                _originalContentAnchoredPosition = _contentRect.anchoredPosition;
-                _originalContentAnchorMin = _contentRect.anchorMin;
-                _originalContentAnchorMax = _contentRect.anchorMax;
-                _originalContentPivot = _contentRect.pivot;
-                _hasOriginalContentLayout = true;
             }
 
             if (_searchOverlayRoot == null)
@@ -511,11 +518,11 @@ namespace UnrestrictedWeapons
 
                 RectTransform searchRect = _searchOverlayRoot.GetComponent<RectTransform>();
                 searchRect.anchorMin = new Vector2(0f, 1f);
-                searchRect.anchorMax = new Vector2(0f, 1f);
-                searchRect.pivot = new Vector2(0f, 0f);
+                searchRect.anchorMax = new Vector2(1f, 1f);
+                searchRect.pivot = new Vector2(0.5f, 0f);
 
                 Image background = _searchOverlayRoot.GetComponent<Image>();
-                background.color = new Color(0f, 0f, 0f, 0.85f);
+                background.color = new Color(0f, 0f, 0f, 0.95f);
                 background.raycastTarget = true;
 
                 GameObject textArea = new GameObject("Text Area", typeof(RectTransform));
@@ -546,9 +553,6 @@ namespace UnrestrictedWeapons
                 _searchField.caretWidth = 2;
                 _searchField.caretBlinkRate = 0.85f;
                 _searchField.onValueChanged.AddListener(OnSearchValueChanged);
-
-                SearchFieldClickProxy clickProxy = _searchOverlayRoot.AddComponent<SearchFieldClickProxy>();
-                clickProxy.Owner = this;
             }
             else
             {
@@ -574,7 +578,6 @@ namespace UnrestrictedWeapons
 
             EventSystem.current?.SetSelectedGameObject(_searchField.gameObject);
             _searchField.ActivateInputField();
-            _searchField.Select();
         }
 
         private void UpdateOverlayPlacement(GameObject dropdownRoot)
@@ -584,16 +587,14 @@ namespace UnrestrictedWeapons
                 return;
             }
 
-            RectTransform rootRect = dropdownRoot.transform as RectTransform;
             RectTransform searchRect = _searchOverlayRoot.transform as RectTransform;
-            if (rootRect == null || searchRect == null)
+            if (searchRect == null)
             {
                 return;
             }
 
-            float width = Mathf.Max(60f, rootRect.rect.width - 26f);
-            searchRect.anchoredPosition = new Vector2(6f, 4f);
-            searchRect.sizeDelta = new Vector2(width, SearchBarHeight);
+            searchRect.anchoredPosition = new Vector2(0f, 2f);
+            searchRect.sizeDelta = new Vector2(0f, SearchBarHeight);
         }
 
         private TextMeshProUGUI CreateTextElement(string name, Transform parent, string text, Color color)
@@ -638,121 +639,19 @@ namespace UnrestrictedWeapons
                     continue;
                 }
 
+                RectTransform rowRect = toggle.transform as RectTransform;
+                LayoutElement layout = toggle.GetComponent<LayoutElement>();
                 _items.Add(new DropdownItemEntry
                 {
                     Root = toggle.gameObject,
                     SearchText = Normalize(label.text),
-                    Rect = toggle.transform as RectTransform,
-                    OriginalSiblingIndex = toggle.transform.GetSiblingIndex(),
-                    OriginalAnchoredPosition = (toggle.transform as RectTransform) != null
-                        ? ((RectTransform)toggle.transform).anchoredPosition
-                        : Vector2.zero,
-                    OriginalAnchorMin = (toggle.transform as RectTransform) != null
-                        ? ((RectTransform)toggle.transform).anchorMin
-                        : Vector2.zero,
-                    OriginalAnchorMax = (toggle.transform as RectTransform) != null
-                        ? ((RectTransform)toggle.transform).anchorMax
-                        : Vector2.one,
-                    OriginalPivot = (toggle.transform as RectTransform) != null
-                        ? ((RectTransform)toggle.transform).pivot
-                        : new Vector2(0.5f, 0.5f),
-                    OriginalSizeDelta = (toggle.transform as RectTransform) != null
-                        ? ((RectTransform)toggle.transform).sizeDelta
-                        : Vector2.zero
+                    Height = rowRect != null && rowRect.rect.height > 0f
+                        ? rowRect.rect.height
+                        : layout != null && layout.preferredHeight > 0f ? layout.preferredHeight : 30f
                 });
             }
         }
 
-        private void CaptureOriginalOptions()
-        {
-            if (_optionsCaptured || _dropdown == null) return;
-
-            foreach (TMP_Dropdown.OptionData option in _dropdown.options)
-            {
-                _allOptions.Add(new TMP_Dropdown.OptionData(option.text, option.image));
-            }
-
-            _selectedOriginalIndex = _dropdown.value;
-            _optionsCaptured = true;
-        }
-
-        private void QueueDropdownRebuild()
-        {
-            CaptureOriginalOptions();
-            if (_rebuildCoroutine == null)
-            {
-                _rebuildCoroutine = StartCoroutine(RebuildDropdownNextFrame());
-            }
-        }
-
-        private IEnumerator RebuildDropdownNextFrame()
-        {
-            yield return null;
-            _rebuildCoroutine = null;
-            if (_dropdown == null) yield break;
-
-            CaptureOriginalOptions();
-            string[] tokens = Normalize(_searchText).Split(new char[] { (char)32 }, StringSplitOptions.RemoveEmptyEntries);
-            _visibleOptionIndices.Clear();
-            for (int i = 0; i < _allOptions.Count; i++)
-            {
-                string text = Normalize(_allOptions[i].text);
-                if (tokens.Length == 0 || tokens.All(token => text.Contains(token)))
-                {
-                    _visibleOptionIndices.Add(i);
-                }
-            }
-
-            _rebuildInProgress = true;
-            _dropdown.Hide();
-            _dropdown.options.Clear();
-            if (_visibleOptionIndices.Count == 0)
-            {
-                _dropdown.options.Add(new TMP_Dropdown.OptionData("No matches"));
-                _visibleOptionIndices.Add(-1);
-            }
-            else
-            {
-                foreach (int originalIndex in _visibleOptionIndices)
-                {
-                    TMP_Dropdown.OptionData option = _allOptions[originalIndex];
-                    _dropdown.options.Add(new TMP_Dropdown.OptionData(option.text, option.image));
-                }
-            }
-
-            int displayedIndex = _visibleOptionIndices.IndexOf(_selectedOriginalIndex);
-            _dropdown.SetValueWithoutNotify(displayedIndex >= 0 ? displayedIndex : 0);
-            _dropdown.RefreshShownValue();
-            _isFiltered = tokens.Length > 0;
-            _dropdown.Show();
-            _rebuildInProgress = false;
-        }
-
-        private void RestoreFullOptions()
-        {
-            if (!_optionsCaptured || !_isFiltered || _dropdown == null) return;
-
-            _dropdown.options.Clear();
-            foreach (TMP_Dropdown.OptionData option in _allOptions)
-            {
-                _dropdown.options.Add(new TMP_Dropdown.OptionData(option.text, option.image));
-            }
-            _dropdown.SetValueWithoutNotify(Mathf.Clamp(_selectedOriginalIndex, 0, _allOptions.Count - 1));
-            _dropdown.RefreshShownValue();
-            _visibleOptionIndices.Clear();
-            _isFiltered = false;
-        }
-
-        public bool TryRemapSelection(ref int index)
-        {
-            if (!_isFiltered) return true;
-            if (index < 0 || index >= _visibleOptionIndices.Count || _visibleOptionIndices[index] < 0) return false;
-
-            _selectedOriginalIndex = _visibleOptionIndices[index];
-            RestoreFullOptions();
-            index = _selectedOriginalIndex;
-            return true;
-        }
 
         private void OnSearchValueChanged(string value)
         {
@@ -762,158 +661,61 @@ namespace UnrestrictedWeapons
 
         private void ApplyFilter()
         {
-            if (_items.Count == 0 || _contentRect == null) return;
+            if (_items.Count == 0) return;
 
+            // Toggle only: VerticalLayoutGroup + ContentSizeFitter in TMP template
+            // restack visible rows and size scroll content. Touching anchors/sizes fights layout.
             string[] tokens = Normalize(_searchText).Split(new char[] { (char)32 }, StringSplitOptions.RemoveEmptyEntries);
             bool hasSearch = tokens.Length > 0;
-            List<DropdownItemEntry> matches = new List<DropdownItemEntry>();
+            int visibleCount = 0;
             foreach (DropdownItemEntry item in _items)
             {
                 bool visible = !hasSearch || tokens.All(token => item.SearchText.Contains(token));
                 item.Root.SetActive(visible);
-                if (visible) matches.Add(item);
+                if (visible) visibleCount++;
             }
 
-            float rowHeight = GetRowHeight();
-            if (hasSearch)
+            // ponytail: fallback only if template Content has no LayoutGroup to restack rows.
+            Transform content = _viewportRect == null ? null : _viewportRect.Find("Content");
+            if (content != null && content.GetComponent<LayoutGroup>() == null && content is RectTransform contentRect)
             {
-                for (int i = 0; i < matches.Count; i++)
+                float y = 0f;
+                foreach (DropdownItemEntry item in _items)
                 {
-                    RectTransform row = matches[i].Rect;
+                    if (!item.Root.activeSelf) continue;
+                    RectTransform row = item.Root.transform as RectTransform;
                     if (row == null) continue;
                     row.anchorMin = new Vector2(0f, 1f);
                     row.anchorMax = new Vector2(1f, 1f);
                     row.pivot = new Vector2(0.5f, 1f);
-                    row.sizeDelta = new Vector2(0f, rowHeight);
-                    row.anchoredPosition = new Vector2(0f, -rowHeight * i);
+                    row.sizeDelta = new Vector2(0f, item.Height);
+                    row.anchoredPosition = new Vector2(0f, -y);
+                    y += item.Height;
                 }
-
-                _contentRect.anchorMin = new Vector2(0f, 1f);
-                _contentRect.anchorMax = new Vector2(1f, 1f);
-                _contentRect.pivot = new Vector2(0.5f, 1f);
-                _contentRect.anchoredPosition = Vector2.zero;
-                _contentRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(rowHeight, rowHeight * matches.Count));
-
-                RectTransform popup = _activeDropdownRoot == null ? null : _activeDropdownRoot.transform as RectTransform;
-                if (popup != null && _originalDropdownHeight > 0f)
-                {
-                    popup.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Min(_originalDropdownHeight, Mathf.Max(rowHeight, rowHeight * matches.Count)));
-                }
-            }
-            else
-            {
-                foreach (DropdownItemEntry item in _items)
-                {
-                    RectTransform row = item.Rect;
-                    if (row == null) continue;
-                    row.anchorMin = item.OriginalAnchorMin;
-                    row.anchorMax = item.OriginalAnchorMax;
-                    row.pivot = item.OriginalPivot;
-                    row.sizeDelta = item.OriginalSizeDelta;
-                    row.anchoredPosition = item.OriginalAnchoredPosition;
-                }
-
-                _contentRect.anchorMin = _originalContentAnchorMin;
-                _contentRect.anchorMax = _originalContentAnchorMax;
-                _contentRect.pivot = _originalContentPivot;
-                _contentRect.sizeDelta = _originalContentSizeDelta;
-                _contentRect.anchoredPosition = _originalContentAnchoredPosition;
-                RectTransform popup = _activeDropdownRoot == null ? null : _activeDropdownRoot.transform as RectTransform;
-                if (popup != null && _originalDropdownHeight > 0f)
-                {
-                    popup.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, _originalDropdownHeight);
-                }
+                contentRect.anchorMin = new Vector2(0f, 1f);
+                contentRect.anchorMax = new Vector2(1f, 1f);
+                contentRect.pivot = new Vector2(0.5f, 1f);
+                contentRect.anchoredPosition = Vector2.zero;
+                contentRect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(1f, y));
             }
 
-            Canvas.ForceUpdateCanvases();
-            LayoutRebuilder.ForceRebuildLayoutImmediate(_contentRect);
-            ScrollRect scrollRect = _contentRect.GetComponentInParent<ScrollRect>();
+            // Jump to top once per search change; user scroll afterwards is untouched.
+            ScrollRect scrollRect = _activeDropdownRoot == null
+                ? null
+                : _activeDropdownRoot.GetComponentInChildren<ScrollRect>(true);
             if (scrollRect != null)
             {
-                bool needsScroll = hasSearch && matches.Count * rowHeight > _originalDropdownHeight;
-                scrollRect.vertical = needsScroll;
-                if (scrollRect.verticalScrollbar != null) scrollRect.verticalScrollbar.gameObject.SetActive(needsScroll);
+                // ScrollRect moves content by wheelDelta * scrollSensitivity pixels, so the template's
+                // tuning (made for ~15 options) crawls through ~200 mounts. Scale it with list length:
+                // a full list scrolls ~14x per notch, a short filtered list stays near template speed.
+                if (_baseScrollSensitivity < 0f)
+                {
+                    _baseScrollSensitivity = scrollRect.scrollSensitivity;
+                }
+                scrollRect.scrollSensitivity = _baseScrollSensitivity * Mathf.Clamp(visibleCount / 15f, 1f, 16f);
+                scrollRect.StopMovement();
                 scrollRect.verticalNormalizedPosition = 1f;
             }
-        }
-
-        private void KeepFilteredResultsAtTop()
-        {
-            if (_contentRect == null || string.IsNullOrWhiteSpace(_searchText))
-            {
-                return;
-            }
-
-            ScrollRect scrollRect = _contentRect.GetComponentInParent<ScrollRect>();
-            if (scrollRect == null)
-            {
-                return;
-            }
-
-            PinScrollContentToTop(scrollRect);
-        }
-
-        private void StartForceTopRoutine()
-        {
-            if (_forceTopCoroutine != null)
-            {
-                return;
-            }
-
-            _forceTopCoroutine = StartCoroutine(ForceTopAtEndOfFrame());
-        }
-
-        private void StopForceTopRoutine()
-        {
-            if (_forceTopCoroutine == null)
-            {
-                return;
-            }
-
-            StopCoroutine(_forceTopCoroutine);
-            _forceTopCoroutine = null;
-        }
-
-        private IEnumerator ForceTopAtEndOfFrame()
-        {
-            while (_activeDropdownRoot != null && !string.IsNullOrWhiteSpace(_searchText))
-            {
-                yield return new WaitForEndOfFrame();
-                KeepFilteredResultsAtTop();
-            }
-
-            _forceTopCoroutine = null;
-        }
-
-        private void PinScrollContentToTop(ScrollRect scrollRect)
-        {
-            if (scrollRect == null || scrollRect.content == null)
-            {
-                return;
-            }
-
-            scrollRect.velocity = Vector2.zero;
-            scrollRect.verticalNormalizedPosition = 1f;
-        }
-
-        private float GetRowHeight()
-        {
-            foreach (DropdownItemEntry item in _items)
-            {
-                RectTransform rowRect = item.Rect;
-                if (rowRect != null && rowRect.rect.height > 0f)
-                {
-                    return rowRect.rect.height;
-                }
-
-                LayoutElement layout = item.Root.GetComponent<LayoutElement>();
-                if (layout != null && layout.preferredHeight > 0f)
-                {
-                    return layout.preferredHeight;
-                }
-            }
-
-            return 30f;
         }
 
         private static string Normalize(string value)
@@ -925,23 +727,7 @@ namespace UnrestrictedWeapons
         {
             public GameObject Root;
             public string SearchText;
-            public RectTransform Rect;
-            public int OriginalSiblingIndex;
-            public Vector2 OriginalAnchoredPosition;
-            public Vector2 OriginalAnchorMin;
-            public Vector2 OriginalAnchorMax;
-            public Vector2 OriginalPivot;
-            public Vector2 OriginalSizeDelta;
-        }
-    }
-
-    public class SearchFieldClickProxy : MonoBehaviour, IPointerClickHandler
-    {
-        public WeaponDropdownSearchController Owner;
-
-        public void OnPointerClick(PointerEventData eventData)
-        {
-            Owner?.FocusSearchField();
+            public float Height;
         }
     }
 
