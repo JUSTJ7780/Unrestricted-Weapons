@@ -21,7 +21,7 @@ using UnityEngine.UI;
 
 namespace UnrestrictedWeapons
 {
-    [BepInPlugin("com.nikkorap.justj.UnrestrictedWeapons_1.7.0", "Unrestricted Weapons", "1.7.0")]
+    [BepInPlugin("com.nikkorap.justj.UnrestrictedWeapons_1.6.0", "Unrestricted Weapons", "1.7.0")]
     public class Plugin : BaseUnityPlugin
     {
         public static Plugin Instance { get; private set; }
